@@ -71,8 +71,8 @@ jobs:
           set -euo pipefail
           FILE="$PROJECT_DIR/app/google-services.json"
           if [ ! -s "$FILE" ]; then
-            echo "::warning::google-services.json missing; Firebase features may not initialize."
-            exit 0
+            echo "::error::app/google-services.json is required for this Firebase-enabled app. Include the matching Firebase config in the source ZIP."
+            exit 1
           fi
           python3 - "$FILE" "$PROJECT_DIR/app/build.gradle.kts" <<'PY'
           import json, re, sys
@@ -143,7 +143,7 @@ jobs:
           fi
           cp "$APK" "$GITHUB_WORKSPACE/output/CodeMasterAI-debug.apk"
           sha256sum "$GITHUB_WORKSPACE/output/CodeMasterAI-debug.apk" > "$GITHUB_WORKSPACE/output/apk-sha256.txt"
-          aapt dump badging "$APK" | head -n 4 > "$GITHUB_WORKSPACE/output/apk-package-info.txt"
+          aapt dump badging "$APK" | sed -n '1,4p' > "$GITHUB_WORKSPACE/output/apk-package-info.txt"
           cp "$RUNNER_TEMP/source-sha256.txt" "$GITHUB_WORKSPACE/output/"
           cp "$RUNNER_TEMP/signing-fingerprints.txt" "$GITHUB_WORKSPACE/output/"
           printf 'Source ZIP: %s\nSource SHA-256: %s\nCommit: %s\n' \
