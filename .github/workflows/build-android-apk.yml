@@ -1,0 +1,114 @@
+name: Build CodeMasterAI APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-debug-apk:
+    name: Build debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK platforms
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platform-tools" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0"
+
+      - name: Extract the latest CodeMasterAI source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t ZIP_FILES < <(find "$GITHUB_WORKSPACE" -maxdepth 2 -type f -iname '*.zip' -not -path '*/.git/*' | sort)
+          if [ "${#ZIP_FILES[@]}" -eq 0 ]; then
+            echo "::error::No source ZIP was found in the repository."
+            exit 1
+          fi
+
+          ZIP_FILE="${ZIP_FILES[-1]}"
+          echo "Using source archive: $ZIP_FILE"
+          SRC_DIR="$RUNNER_TEMP/codemasterai-source"
+          mkdir -p "$SRC_DIR"
+          unzip -q "$ZIP_FILE" -d "$SRC_DIR"
+
+          SETTINGS_FILE="$(find "$SRC_DIR" -type f \( -name settings.gradle -o -name settings.gradle.kts \) | head -n 1)"
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "::error::No settings.gradle or settings.gradle.kts was found inside the ZIP."
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          if [ ! -d "$PROJECT_DIR/app" ]; then
+            echo "::error::The discovered Android project has no app/ module."
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Android project root: $PROJECT_DIR"
+
+      - name: Build debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+
+          if [ -f ./gradlew ] && [ -f ./gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x ./gradlew
+            ./gradlew --no-daemon --stacktrace assembleDebug 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"
+          else
+            echo "Gradle wrapper is absent or incomplete; using the runner-installed Gradle 8.13."
+            gradle --no-daemon --stacktrace assembleDebug 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"
+          fi
+
+      - name: Collect APK files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/output"
+          find "$PROJECT_DIR" -type f -path '*/build/outputs/apk/*/*.apk' -exec cp {} "$GITHUB_WORKSPACE/output/" \;
+          if ! compgen -G "$GITHUB_WORKSPACE/output/*.apk" >/dev/null; then
+            echo "::error::Gradle completed but no APK was found in build/outputs/apk/."
+            exit 1
+          fi
+          ls -lh "$GITHUB_WORKSPACE/output"
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: CodeMasterAI-debug-APK
+          path: output/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Gradle log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CodeMasterAI-build-log
+          path: ${{ runner.temp }}/gradle-build.log
+          if-no-files-found: ignore
+          retention-days: 7
