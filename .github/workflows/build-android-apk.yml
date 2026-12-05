@@ -20,16 +20,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.13'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
@@ -51,7 +45,7 @@ jobs:
 
           ZIP_FILE="${ZIP_FILES[-1]}"
           echo "Using source archive: $ZIP_FILE"
-          SRC_DIR="$RUNNER_TEMP/codemasterai-source"
+          SRC_DIR="$GITHUB_WORKSPACE/_source"
           mkdir -p "$SRC_DIR"
           unzip -q "$ZIP_FILE" -d "$SRC_DIR"
 
@@ -69,6 +63,12 @@ jobs:
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Android project root: $PROJECT_DIR"
+
+      - name: Set up Gradle for the extracted project
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+          build-root-directory: ${{ env.PROJECT_DIR }}
 
       - name: Build debug APK
         shell: bash
