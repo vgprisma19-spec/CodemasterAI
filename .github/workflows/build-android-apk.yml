@@ -95,7 +95,8 @@ jobs:
           DEBUG_KEYSTORE_PASSWORD: ${{ secrets.CMAI_DEBUG_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
-          KEYSTORE="$PROJECT_DIR/debug.keystore"
+          KEYSTORE="$HOME/.android/debug.keystore"
+          mkdir -p "$(dirname "$KEYSTORE")"
           if [ -n "$DEBUG_KEYSTORE_BASE64" ] && [ -n "$DEBUG_KEYSTORE_PASSWORD" ]; then
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
             STORE_PASS="$DEBUG_KEYSTORE_PASSWORD"
@@ -106,6 +107,10 @@ jobs:
               -validity 10000 -dname "CN=CodeMasterAI Debug,O=CodeMasterAI,C=BR"
             STORE_PASS=android
             echo "::warning::Temporary key used; Google Sign-In certificate SHA changes between builds."
+          fi
+          if [ "$STORE_PASS" != "android" ]; then
+            echo "::error::The Gradle default debug signing config requires the standard debug keystore password 'android'."
+            exit 1
           fi
           keytool -list -v -keystore "$KEYSTORE" -storepass "$STORE_PASS" -alias androiddebugkey \
             | grep -E 'SHA1:|SHA256:' | tee "$RUNNER_TEMP/signing-fingerprints.txt"
@@ -128,8 +133,14 @@ jobs:
           set -euo pipefail
           APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK"
-          apksigner verify --verbose "$APK"
           mkdir -p "$GITHUB_WORKSPACE/output"
+          apksigner verify --verbose --print-certs "$APK" | tee "$GITHUB_WORKSPACE/output/apk-certificate.txt"
+          EXPECTED_SHA256="$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)"
+          ACTUAL_SHA256="$(sed -n 's/.*certificate SHA-256 digest: //p' "$GITHUB_WORKSPACE/output/apk-certificate.txt" | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$ACTUAL_SHA256" ] || [ "$EXPECTED_SHA256" != "$ACTUAL_SHA256" ]; then
+            echo "::error::APK certificate does not match the debug keystore reported by this workflow."
+            exit 1
+          fi
           cp "$APK" "$GITHUB_WORKSPACE/output/CodeMasterAI-debug.apk"
           sha256sum "$GITHUB_WORKSPACE/output/CodeMasterAI-debug.apk" > "$GITHUB_WORKSPACE/output/apk-sha256.txt"
           aapt dump badging "$APK" | head -n 4 > "$GITHUB_WORKSPACE/output/apk-package-info.txt"
