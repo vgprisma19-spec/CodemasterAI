@@ -8,7 +8,7 @@ on:
       source_zip:
         description: Exact source ZIP filename in repository root
         required: true
-        default: codemasterai-5-de-de-2026-09-02-30.zip
+        default: codemasterai-5-de-dez-de-2026-09-02-30.zip
         type: string
 
 permissions:
@@ -43,7 +43,7 @@ jobs:
           INPUT_SOURCE_ZIP: ${{ inputs.source_zip }}
         run: |
           set -euo pipefail
-          SOURCE_ZIP="${INPUT_SOURCE_ZIP:-codemasterai-5-de-de-2026-09-02-30.zip}"
+          SOURCE_ZIP="${INPUT_SOURCE_ZIP:-codemasterai-5-de-dez-de-2026-09-02-30.zip}"
           if [ ! -f "$SOURCE_ZIP" ]; then
             echo "::error::Requested source ZIP not found: $SOURCE_ZIP"
             find . -maxdepth 1 -type f -iname '*.zip' -printf '%f\n' | sort
