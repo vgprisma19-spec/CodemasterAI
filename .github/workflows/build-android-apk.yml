@@ -149,16 +149,37 @@ jobs:
           APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK"
           mkdir -p "$GITHUB_WORKSPACE/output"
-          apksigner verify --verbose --print-certs "$APK" | tee "$GITHUB_WORKSPACE/output/apk-certificate.txt"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "::error::ANDROID_SDK_ROOT and ANDROID_HOME are both unset."
+            exit 1
+          fi
+          BUILD_TOOLS_DIR="$SDK_ROOT/build-tools/36.0.0"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          AAPT="$BUILD_TOOLS_DIR/aapt"
+          for TOOL in "$APKSIGNER" "$AAPT"; do
+            if [ ! -x "$TOOL" ]; then
+              echo "::error::Required Android Build Tool is missing or not executable: $TOOL"
+              echo "::group::Installed Android Build Tools"
+              find "$SDK_ROOT/build-tools" -maxdepth 2 -type f \( -name apksigner -o -name aapt \) -print 2>/dev/null | sort || true
+              echo "::endgroup::"
+              exit 1
+            fi
+          done
+          echo "Using Android SDK Build Tools: $BUILD_TOOLS_DIR"
+          "$APKSIGNER" version
+          "$APKSIGNER" verify --verbose --print-certs "$APK" | tee "$GITHUB_WORKSPACE/output/apk-certificate.txt"
           EXPECTED_SHA256="$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)"
-          ACTUAL_SHA256="$(sed -n 's/.*certificate SHA-256 digest: //p' "$GITHUB_WORKSPACE/output/apk-certificate.txt" | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          ACTUAL_SHA256="$(awk -F': ' '/certificate SHA-256 digest:/ { gsub(/:/, "", $2); print tolower($2); exit }' "$GITHUB_WORKSPACE/output/apk-certificate.txt")"
           if [ -z "$ACTUAL_SHA256" ] || [ "$EXPECTED_SHA256" != "$ACTUAL_SHA256" ]; then
             echo "::error::APK certificate does not match the debug keystore reported by this workflow."
+            echo "Expected SHA-256: $EXPECTED_SHA256"
+            echo "APK SHA-256: ${ACTUAL_SHA256:-not-found}"
             exit 1
           fi
           cp "$APK" "$GITHUB_WORKSPACE/output/CodeMasterAI-debug.apk"
           sha256sum "$GITHUB_WORKSPACE/output/CodeMasterAI-debug.apk" > "$GITHUB_WORKSPACE/output/apk-sha256.txt"
-          aapt dump badging "$APK" | sed -n '1,4p' > "$GITHUB_WORKSPACE/output/apk-package-info.txt"
+          "$AAPT" dump badging "$APK" | sed -n '1,4p' > "$GITHUB_WORKSPACE/output/apk-package-info.txt"
           cp "$RUNNER_TEMP/source-sha256.txt" "$GITHUB_WORKSPACE/output/"
           cp "$RUNNER_TEMP/signing-fingerprints.txt" "$GITHUB_WORKSPACE/output/"
           printf 'Unit tests: %s\n' "${{ steps.unit_tests.outcome || 'not-run' }}" > "$GITHUB_WORKSPACE/output/unit-test-status.txt"
