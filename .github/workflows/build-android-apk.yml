@@ -8,14 +8,14 @@ on:
       source_zip:
         description: Exact source ZIP filename in repository root
         required: true
-        default: codemasterai-5-de-dez-de-2026-09-02-30.zip
+        default: codemasterai-5-de-de-2026-09-02-30.zip
         type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: codemasterai-android-${{ github.ref }}
+  group: codemasterai-android-\${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -23,21 +23,15 @@ jobs:
     name: Validate and build Android APK
     runs-on: ubuntu-latest
     timeout-minutes: 60
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: Set up JDK 17
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
           cache: gradle
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
+      - uses: android-actions/setup-android@v3
       - name: Install Android SDK components
         run: sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
@@ -45,114 +39,104 @@ jobs:
         id: source
         shell: bash
         env:
-          INPUT_SOURCE_ZIP: ${{ inputs.source_zip }}
+          INPUT_SOURCE_ZIP: \${{ inputs.source_zip }}
         run: |
           set -euo pipefail
-          SOURCE_ZIP="${INPUT_SOURCE_ZIP:-codemasterai-5-de-dez-de-2026-09-02-30.zip}"
+          SOURCE_ZIP="\${INPUT_SOURCE_ZIP:-codemasterai-5-de-de-2026-09-02-30.zip}"
           if [ ! -f "$SOURCE_ZIP" ]; then
             echo "::error::Requested source ZIP not found: $SOURCE_ZIP"
-            echo "ZIP files in repository root:"
-            find . -maxdepth 1 -type f -iname '*.zip' -printf '%f\\n' | sort
+            find . -maxdepth 1 -type f -iname '*.zip' -printf '%f\n' | sort
             exit 1
           fi
           mkdir -p "$RUNNER_TEMP/cmai-source"
           sha256sum "$SOURCE_ZIP" | tee "$RUNNER_TEMP/source-sha256.txt"
           unzip -tq "$SOURCE_ZIP"
           unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/cmai-source"
-          SETTINGS_FILE="$(find "$RUNNER_TEMP/cmai-source" -type f \\( -name settings.gradle -o -name settings.gradle.kts \\) -print -quit)"
-          if [ -z "$SETTINGS_FILE" ]; then
-            echo "::error::ZIP does not contain settings.gradle(.kts)"
-            exit 1
-          fi
+          SETTINGS_FILE="$(find "$RUNNER_TEMP/cmai-source" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
+          test -n "$SETTINGS_FILE" || { echo "::error::Gradle settings file missing"; exit 1; }
           PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
-          test -d "$PROJECT_DIR/app" || { echo "::error::Android app module not found"; exit 1; }
-          test -f "$PROJECT_DIR/gradlew" || { echo "::error::Gradle wrapper missing from source ZIP"; exit 1; }
+          test -d "$PROJECT_DIR/app" || { echo "::error::Android app module missing"; exit 1; }
+          test -f "$PROJECT_DIR/gradlew" || { echo "::error::Gradle wrapper missing"; exit 1; }
           test -f "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.jar" || { echo "::error::Gradle wrapper JAR missing"; exit 1; }
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
           echo "source_zip=$SOURCE_ZIP" >> "$GITHUB_OUTPUT"
           echo "source_sha256=$(sha256sum "$SOURCE_ZIP" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          echo "Project root: $PROJECT_DIR"
 
-      - name: Check Firebase configuration without exposing secrets
+      - name: Validate Firebase package configuration
         shell: bash
         env:
-          PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
+          PROJECT_DIR: \${{ steps.source.outputs.project_dir }}
         run: |
           set -euo pipefail
-          if [ ! -s "$PROJECT_DIR/app/google-services.json" ]; then
-            echo "::warning::app/google-services.json is missing or empty. Firebase Auth/AI services may not initialize."
-          else
-            python3 - "$PROJECT_DIR/app/google-services.json" "$PROJECT_DIR/app/build.gradle.kts" <<'PY'
-          import json, re, sys
-          cfg = json.load(open(sys.argv[1], encoding="utf-8"))
-          app_id = cfg.get("client", [{}])[0].get("client_info", {}).get("mobilesdk_app_id", "")
-          pkg = cfg.get("client", [{}])[0].get("client_info", {}).get("android_client_info", {}).get("package_name", "")
-          gradle = open(sys.argv[2], encoding="utf-8").read()
-          m = re.search(r'applicationId\\s*=\\s*"([^"]+)"', gradle)
-          expected = m.group(1) if m else ""
-          print(f"Firebase Android app configured: {'yes' if bool(app_id) else 'no'}")
-          print(f"Firebase package matches applicationId: {'yes' if pkg == expected else 'NO'}")
-          if not app_id or pkg != expected:
-              raise SystemExit("Firebase configuration does not match the app applicationId.")
-          PY
+          FILE="$PROJECT_DIR/app/google-services.json"
+          if [ ! -s "$FILE" ]; then
+            echo "::warning::google-services.json missing; Firebase features may not initialize."
+            exit 0
           fi
+          python3 - "$FILE" "$PROJECT_DIR/app/build.gradle.kts" <<'PY'
+          import json, re, sys
+          cfg=json.load(open(sys.argv[1], encoding="utf-8"))
+          client=next((c for c in cfg.get("client",[]) if c.get("client_info",{}).get("android_client_info",{}).get("package_name")), {})
+          pkg=client.get("client_info",{}).get("android_client_info",{}).get("package_name","")
+          gradle=open(sys.argv[2],encoding="utf-8").read()
+          m=re.search(r'applicationId\s*=\s*"([^"]+)"',gradle)
+          expected=m.group(1) if m else ""
+          print("Firebase package matches app: " + ("yes" if pkg==expected else "NO"))
+          if not pkg or pkg != expected:
+              raise SystemExit("Firebase package_name does not match applicationId")
+          PY
 
-      - name: Configure deterministic debug signing key
+      - name: Configure debug signing key and print certificate fingerprints
         shell: bash
         env:
-          PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.CMAI_DEBUG_KEYSTORE_BASE64 }}
-          DEBUG_KEYSTORE_PASSWORD: ${{ secrets.CMAI_DEBUG_KEYSTORE_PASSWORD }}
+          PROJECT_DIR: \${{ steps.source.outputs.project_dir }}
+          DEBUG_KEYSTORE_BASE64: \${{ secrets.CMAI_DEBUG_KEYSTORE_BASE64 }}
+          DEBUG_KEYSTORE_PASSWORD: \${{ secrets.CMAI_DEBUG_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
           KEYSTORE="$PROJECT_DIR/debug.keystore"
           if [ -n "$DEBUG_KEYSTORE_BASE64" ] && [ -n "$DEBUG_KEYSTORE_PASSWORD" ]; then
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
-            keytool -list -keystore "$KEYSTORE" -storepass "$DEBUG_KEYSTORE_PASSWORD" -alias androiddebugkey >/dev/null
-            echo "Using repository-configured persistent debug keystore."
+            STORE_PASS="$DEBUG_KEYSTORE_PASSWORD"
+            echo "Persistent debug signing key loaded."
           else
-            keytool -genkeypair -noprompt -keystore "$KEYSTORE" \\
-              -storepass android -alias androiddebugkey -keypass android \\
-              -keyalg RSA -keysize 2048 -validity 10000 \\
-              -dname "CN=CodeMasterAI Debug,O=CodeMasterAI,C=BR"
-            echo "::warning::No persistent signing secrets configured. This build uses a temporary key; Google Sign-In SHA fingerprints will change between builds."
+            keytool -genkeypair -noprompt -keystore "$KEYSTORE" -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=CodeMasterAI Debug,O=CodeMasterAI,C=BR"
+            STORE_PASS=android
+            echo "::warning::Temporary key used; Google Sign-In certificate SHA changes between builds."
           fi
-          keytool -list -v -keystore "$KEYSTORE" \\
-            -storepass "${DEBUG_KEYSTORE_PASSWORD:-android}" -alias androiddebugkey \\
+          keytool -list -v -keystore "$KEYSTORE" -storepass "$STORE_PASS" -alias androiddebugkey \
             | grep -E 'SHA1:|SHA256:' | tee "$RUNNER_TEMP/signing-fingerprints.txt"
 
       - name: Build and run unit tests
         shell: bash
         env:
-          PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
+          PROJECT_DIR: \${{ steps.source.outputs.project_dir }}
         run: |
           set -euo pipefail
           cd "$PROJECT_DIR"
           chmod +x ./gradlew
           ./gradlew --no-daemon --stacktrace clean testDebugUnitTest assembleDebug 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"
 
-      - name: Verify APK package, signature and output
-        id: verify
+      - name: Verify APK and collect provenance
         shell: bash
         env:
-          PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
+          PROJECT_DIR: \${{ steps.source.outputs.project_dir }}
         run: |
           set -euo pipefail
           APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
-          test -s "$APK" || { echo "::error::Expected debug APK was not generated"; exit 1; }
+          test -s "$APK"
           apksigner verify --verbose "$APK"
           mkdir -p "$GITHUB_WORKSPACE/output"
           cp "$APK" "$GITHUB_WORKSPACE/output/CodeMasterAI-debug.apk"
-          sha256sum "$GITHUB_WORKSPACE/output/CodeMasterAI-debug.apk" | tee "$GITHUB_WORKSPACE/output/apk-sha256.txt"
-          aapt dump badging "$APK" | head -n 4 | tee "$GITHUB_WORKSPACE/output/apk-package-info.txt"
+          sha256sum "$GITHUB_WORKSPACE/output/CodeMasterAI-debug.apk" > "$GITHUB_WORKSPACE/output/apk-sha256.txt"
+          aapt dump badging "$APK" | head -n 4 > "$GITHUB_WORKSPACE/output/apk-package-info.txt"
           cp "$RUNNER_TEMP/source-sha256.txt" "$GITHUB_WORKSPACE/output/"
           cp "$RUNNER_TEMP/signing-fingerprints.txt" "$GITHUB_WORKSPACE/output/"
-          {
-            echo "Source ZIP: ${{ steps.source.outputs.source_zip }}"
-            echo "Source SHA-256: ${{ steps.source.outputs.source_sha256 }}"
-            echo "Build run: ${{ github.run_id }}"
-            echo "Commit: ${{ github.sha }}"
-          } > "$GITHUB_WORKSPACE/output/build-info.txt"
+          printf 'Source ZIP: %s\nSource SHA-256: %s\nCommit: %s\n' \
+            "\${{ steps.source.outputs.source_zip }}" "\${{ steps.source.outputs.source_sha256 }}" "\${{ github.sha }}" \
+            > "$GITHUB_WORKSPACE/output/build-info.txt"
 
       - name: Upload APK and build provenance
         uses: actions/upload-artifact@v4
@@ -168,8 +152,8 @@ jobs:
         with:
           name: CodeMasterAI-build-diagnostics
           path: |
-            ${{ runner.temp }}/gradle-build.log
-            ${{ runner.temp }}/source-sha256.txt
-            ${{ runner.temp }}/signing-fingerprints.txt
+            \${{ runner.temp }}/gradle-build.log
+            \${{ runner.temp }}/source-sha256.txt
+            \${{ runner.temp }}/signing-fingerprints.txt
           if-no-files-found: ignore
           retention-days: 7
