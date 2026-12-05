@@ -108,6 +108,10 @@ jobs:
             STORE_PASS=android
             echo "::warning::Temporary key used; Google Sign-In certificate SHA changes between builds."
           fi
+          # Keep the exact same certificate available for Gradle's default debug
+          # path and for projects that explicitly point to a project-local keystore.
+          cp "$KEYSTORE" "$PROJECT_DIR/debug.keystore"
+          cp "$KEYSTORE" "$PROJECT_DIR/app/debug.keystore"
           if [ "$STORE_PASS" != "android" ]; then
             echo "::error::The Gradle default debug signing config requires the standard debug keystore password 'android'."
             exit 1
